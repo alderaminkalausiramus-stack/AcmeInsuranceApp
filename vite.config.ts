@@ -26,7 +26,7 @@ export default defineConfig(({ mode }) => {
       ...(env.SENTRY_AUTH_TOKEN
         ? [
             sentryVitePlugin({
-              org: 'mercor-dv',
+              org: 'alderaminkalausi',
               project: 'acme-insurance',
               authToken: env.SENTRY_AUTH_TOKEN,
               release: {
