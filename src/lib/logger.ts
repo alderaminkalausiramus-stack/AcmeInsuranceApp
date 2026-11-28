@@ -90,11 +90,11 @@ function emitLog(level: LogLevel, message: string, context?: Record<string, unkn
   });
 
   if (level === 'error') {
-    console.error('[AcmeLogger]', entry);
+    Sentry.logger.error(entry.message, entry.context);
   } else if (level === 'warn') {
-    console.warn('[AcmeLogger]', entry);
+    Sentry.logger.warn(entry.message, entry.context);
   } else {
-    console.info('[AcmeLogger]', entry);
+    Sentry.logger.info(entry.message, entry.context);
   }
 
   return entry;

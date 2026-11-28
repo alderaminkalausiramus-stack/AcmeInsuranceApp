@@ -14,6 +14,7 @@ if (sentryDsn) {
     dsn: sentryDsn,
     environment: import.meta.env.VITE_SENTRY_ENVIRONMENT?.trim() || import.meta.env.MODE,
     release: import.meta.env.VITE_SENTRY_RELEASE?.trim() || __APP_RELEASE__,
+    enableLogs: true,
     integrations: [
       Sentry.reactRouterV7BrowserTracingIntegration({
         useEffect: React.useEffect,
