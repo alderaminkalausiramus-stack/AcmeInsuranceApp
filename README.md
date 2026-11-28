@@ -46,6 +46,10 @@ npm run dev                  # http://localhost:5173
 
 If `.env.local` is not configured, the app falls back to the 60-claim seed dataset in [`src/data/seedClaims.ts`](src/data/seedClaims.ts).
 
+For local/staging sign-in, use the demo credentials defined in [`.env.example`](.env.example):
+- **Superadmin:** `DEMO_ADMIN_EMAIL` / `DEMO_ADMIN_PASSWORD`
+- **Claims Adjuster** (`user` role, shared across all 25 seeded adjuster accounts): `DEMO_ADJUSTER_EMAIL` / `DEMO_ADJUSTER_PASSWORD`
+
 ---
 
 ## Supabase & Vercel Staging Setup

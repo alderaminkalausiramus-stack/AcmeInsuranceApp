@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { formatLogEntry, redactPII, REDACTED_VALUE } from './logger';
 
 describe('logger PII/PHI redaction', () => {
-  it('redacts top-level sensitive customer fields', () => {
+  it('redacts sensitive customer fields', () => {
     const result = redactPII({
       claimId: 'clm-1009',
       claimNumber: 'CLM-2026-8902',
