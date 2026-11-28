@@ -1,4 +1,5 @@
 import { Claim } from '../types/claim';
+import { logger } from '../lib/logger';
 
 function escapeCsvField(value: string | number | undefined | null): string {
   const raw = value === undefined || value === null ? '' : String(value);
@@ -8,6 +9,11 @@ function escapeCsvField(value: string | number | undefined | null): string {
 }
 
 export function exportClaimsToCSV(claims: Claim[]): void {
+  logger.info('Exporting claims CSV report', {
+    rowCount: claims.length,
+    sampleClaim: claims[0],
+  });
+
   const headers = [
     'Claim ID',
     'Customer Name',

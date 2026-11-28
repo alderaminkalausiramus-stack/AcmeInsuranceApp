@@ -1,4 +1,5 @@
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
+import { logger } from '../lib/logger';
 import {
   Claim,
   ClaimAttachment,
@@ -309,9 +310,26 @@ export async function fetchRecentActivityClaims(limit = 12): Promise<Claim[]> {
 }
 
 export async function fetchClaimById(claimId: string): Promise<Claim | null> {
+  const logLoadedClaim = (loaded: Claim) => {
+    const context = {
+      claimId: loaded.id,
+      claimNumber: loaded.claimNumber,
+      claim: loaded,
+    };
+    if (loaded.riskLevel === 'high') {
+      logger.warn('High-risk claim loaded for review', context);
+    } else {
+      logger.info('Loaded claim record', context);
+    }
+  };
+
   if (!isSupabaseConfigured || !supabase) {
     const { SEED_CLAIMS } = await import('../data/seedClaims');
-    return SEED_CLAIMS.find((c) => c.id === claimId) ?? null;
+    const found = SEED_CLAIMS.find((c) => c.id === claimId) ?? null;
+    if (found) {
+      logLoadedClaim(found);
+    }
+    return found;
   }
 
   const { data, error } = await supabase
@@ -321,10 +339,15 @@ export async function fetchClaimById(claimId: string): Promise<Claim | null> {
     .maybeSingle();
 
   if (error) {
+    logger.error('Failed to fetch claim', { claimId, err: error });
     throw new Error(`Failed to fetch claim: ${error.message}`);
   }
 
-  return data ? rowToClaim(data as ClaimRow) : null;
+  const claim = data ? rowToClaim(data as ClaimRow) : null;
+  if (claim) {
+    logLoadedClaim(claim);
+  }
+  return claim;
 }
 
 export async function fetchClaimsForExport(limit = 1000): Promise<Claim[]> {
@@ -365,6 +388,13 @@ export async function createClaim(claim: Claim): Promise<Claim> {
 }
 
 export async function updateClaim(claim: Claim): Promise<Claim> {
+  logger.info('Updating claim decision', {
+    claimId: claim.id,
+    claimNumber: claim.claimNumber,
+    status: claim.status,
+    claim,
+  });
+
   if (!isSupabaseConfigured || !supabase) {
     return claim;
   }
@@ -384,6 +414,12 @@ export async function updateClaim(claim: Claim): Promise<Claim> {
     .single();
 
   if (error) {
+    logger.error('Failed to update claim', {
+      claimId: claim.id,
+      claimNumber: claim.claimNumber,
+      err: error,
+      claim,
+    });
     throw new Error(`Failed to update claim in Supabase: ${error.message}`);
   }
 

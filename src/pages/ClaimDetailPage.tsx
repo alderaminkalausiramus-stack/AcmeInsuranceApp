@@ -32,6 +32,7 @@ import {
 import { AttachmentModal } from '../components/AttachmentModal';
 import { useAuth } from '../context/AuthContext';
 import { fetchClaimById } from '../services/claimsService';
+import { logger } from '../lib/logger';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
@@ -254,9 +255,21 @@ export const ClaimDetailPage: React.FC<ClaimDetailPageProps> = ({
       };
 
       const saved = await onUpdateClaim(updatedClaim);
+      logger.info('Claim adjudication recorded', {
+        claimId: saved.id,
+        claimNumber: saved.claimNumber,
+        decision: activeDecisionTab,
+        claim: saved,
+      });
       setClaim(saved);
       setIsAmending(false);
     } catch (err) {
+      logger.error('Failed to submit claim adjudication', {
+        claimId: claim.id,
+        claimNumber: claim.claimNumber,
+        err,
+        claim,
+      });
       setDecisionError(err instanceof Error ? err.message : 'Failed to save decision.');
     } finally {
       setIsSaving(false);
