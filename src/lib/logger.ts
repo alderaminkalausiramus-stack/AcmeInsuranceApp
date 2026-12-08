@@ -97,6 +97,8 @@ function emitLog(level: LogLevel, message: string, context?: Record<string, unkn
     Sentry.logger.info(entry.message, entry.context);
   }
 
+  void Sentry.flush().catch(() => {});
+
   return entry;
 }
 
