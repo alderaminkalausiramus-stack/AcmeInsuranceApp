@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useNavigate } from 'react-router-dom';
 import * as Sentry from '@sentry/react';
 import { AlertTriangle, Loader2, RefreshCw } from 'lucide-react';
@@ -6,6 +6,7 @@ import { Claim } from './types/claim';
 import {
   DashboardSummary,
   fetchDashboardSummary,
+  isAbortLikeError,
   fetchClaimsForExport,
   createClaim,
   updateClaim,
@@ -33,30 +34,50 @@ const AuthenticatedApp: React.FC = () => {
   const [refreshKey, setRefreshKey] = useState<number>(0);
   const [isNewModalOpen, setIsNewModalOpen] = useState<boolean>(false);
   const navigate = useNavigate();
+  const summaryAbortRef = useRef<AbortController | null>(null);
+  const profileId = profile?.id ?? null;
 
   const loadSummary = useCallback(async () => {
+    summaryAbortRef.current?.abort();
+    const controller = new AbortController();
+    summaryAbortRef.current = controller;
+
     setIsLoadingSummary(true);
     setSummaryError(null);
     try {
-      const loaded = await fetchDashboardSummary();
+      const loaded = await fetchDashboardSummary({ signal: controller.signal });
+      if (controller.signal.aborted) return;
       setSummary(loaded);
     } catch (err) {
+      if (controller.signal.aborted || isAbortLikeError(err)) {
+        return;
+      }
       Sentry.captureException(err);
       setSummaryError(
         err instanceof Error ? err.message : 'Unable to load claims summary. Please try again.'
       );
     } finally {
-      setIsLoadingSummary(false);
+      if (summaryAbortRef.current === controller) {
+        summaryAbortRef.current = null;
+        setIsLoadingSummary(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    if (profile) {
+    if (profileId) {
       void loadSummary();
     } else {
+      summaryAbortRef.current?.abort();
+      summaryAbortRef.current = null;
       setSummary(null);
     }
-  }, [profile, loadSummary]);
+
+    return () => {
+      summaryAbortRef.current?.abort();
+      summaryAbortRef.current = null;
+    };
+  }, [profileId, loadSummary]);
 
   const handleUpdateClaim = async (updatedClaim: Claim): Promise<Claim> => {
     const saved = await updateClaim(updatedClaim);

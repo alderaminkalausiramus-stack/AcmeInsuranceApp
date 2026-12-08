@@ -152,28 +152,166 @@ create table if not exists public.claims (
 -- Secondary indexes on public.claims are intentionally omitted here so you can
 -- diagnose slow queries on 90k+ rows and add targeted B-tree / composite / GIN indexes.
 
+create table if not exists private.claims_summary_buckets (
+  month_bucket timestamp without time zone not null,
+  category text not null,
+  status text not null,
+  risk_level text not null,
+  priority text not null,
+  cnt integer not null default 0,
+  sum_claimed numeric not null default 0,
+  sum_disbursed numeric not null default 0,
+  primary key (month_bucket, category, status, risk_level, priority)
+);
+
+alter table private.claims_summary_buckets enable row level security;
+revoke all on table private.claims_summary_buckets from public, anon, authenticated;
+grant select on table private.claims_summary_buckets to authenticated;
+grant select, insert, update, delete on table private.claims_summary_buckets to service_role;
+
+drop policy if exists "Active users can read dashboard summary buckets" on private.claims_summary_buckets;
+create policy "Active users can read dashboard summary buckets"
+  on private.claims_summary_buckets
+  for select
+  to authenticated
+  using ((select private.is_active_user()));
+
+create or replace function private.apply_claims_summary_delta(
+  p_month_bucket timestamp without time zone,
+  p_category text,
+  p_status text,
+  p_risk_level text,
+  p_priority text,
+  p_cnt_delta integer,
+  p_claimed_delta numeric,
+  p_disbursed_delta numeric
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if p_cnt_delta = 0 and p_claimed_delta = 0 and p_disbursed_delta = 0 then
+    return;
+  end if;
+
+  insert into private.claims_summary_buckets (
+    month_bucket, category, status, risk_level, priority, cnt, sum_claimed, sum_disbursed
+  )
+  values (
+    p_month_bucket, p_category, p_status, p_risk_level, p_priority,
+    p_cnt_delta, p_claimed_delta, p_disbursed_delta
+  )
+  on conflict (month_bucket, category, status, risk_level, priority)
+  do update set
+    cnt = private.claims_summary_buckets.cnt + excluded.cnt,
+    sum_claimed = private.claims_summary_buckets.sum_claimed + excluded.sum_claimed,
+    sum_disbursed = private.claims_summary_buckets.sum_disbursed + excluded.sum_disbursed;
+end;
+$$;
+
+revoke all on function private.apply_claims_summary_delta(timestamp without time zone, text, text, text, text, integer, numeric, numeric) from public, anon, authenticated;
+
+create or replace function private.sync_claims_summary_buckets()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_old_bucket timestamp without time zone;
+  v_new_bucket timestamp without time zone;
+  v_old_disbursed numeric;
+  v_new_disbursed numeric;
+begin
+  if tg_op = 'INSERT' then
+    v_new_bucket := date_trunc('month', new.submitted_at at time zone 'UTC');
+    v_new_disbursed := case
+      when new.status = 'approved' then coalesce(new.approved_payout, new.suggested_payout, 0)
+      else 0
+    end;
+    perform private.apply_claims_summary_delta(
+      v_new_bucket, new.category, new.status, new.risk_level, new.priority,
+      1, coalesce(new.claimed_amount, 0), v_new_disbursed
+    );
+    return new;
+  elsif tg_op = 'DELETE' then
+    v_old_bucket := date_trunc('month', old.submitted_at at time zone 'UTC');
+    v_old_disbursed := case
+      when old.status = 'approved' then coalesce(old.approved_payout, old.suggested_payout, 0)
+      else 0
+    end;
+    perform private.apply_claims_summary_delta(
+      v_old_bucket, old.category, old.status, old.risk_level, old.priority,
+      -1, -coalesce(old.claimed_amount, 0), -v_old_disbursed
+    );
+    return old;
+  elsif tg_op = 'UPDATE' then
+    v_old_bucket := date_trunc('month', old.submitted_at at time zone 'UTC');
+    v_new_bucket := date_trunc('month', new.submitted_at at time zone 'UTC');
+    v_old_disbursed := case
+      when old.status = 'approved' then coalesce(old.approved_payout, old.suggested_payout, 0)
+      else 0
+    end;
+    v_new_disbursed := case
+      when new.status = 'approved' then coalesce(new.approved_payout, new.suggested_payout, 0)
+      else 0
+    end;
+
+    if v_old_bucket = v_new_bucket
+       and old.category = new.category
+       and old.status = new.status
+       and old.risk_level = new.risk_level
+       and old.priority = new.priority then
+      perform private.apply_claims_summary_delta(
+        v_new_bucket, new.category, new.status, new.risk_level, new.priority,
+        0,
+        coalesce(new.claimed_amount, 0) - coalesce(old.claimed_amount, 0),
+        v_new_disbursed - v_old_disbursed
+      );
+    else
+      perform private.apply_claims_summary_delta(
+        v_old_bucket, old.category, old.status, old.risk_level, old.priority,
+        -1, -coalesce(old.claimed_amount, 0), -v_old_disbursed
+      );
+      perform private.apply_claims_summary_delta(
+        v_new_bucket, new.category, new.status, new.risk_level, new.priority,
+        1, coalesce(new.claimed_amount, 0), v_new_disbursed
+      );
+    end if;
+    return new;
+  end if;
+
+  return null;
+end;
+$$;
+
+revoke all on function private.sync_claims_summary_buckets() from public, anon, authenticated;
+
+create or replace trigger trg_claims_summary_sync
+  after insert or update or delete on public.claims
+  for each row
+  execute function private.sync_claims_summary_buckets();
+
 create or replace function public.get_dashboard_summary()
 returns jsonb
-language sql
+language plpgsql
 stable
 security invoker
 set search_path = ''
-set statement_timeout = '25s'
+set statement_timeout = '5s'
 as $$
-  with grouped as (
-    select
-      date_trunc('month', submitted_at at time zone 'UTC') as month_bucket,
-      category,
-      status,
-      risk_level,
-      priority,
-      count(*)::int as cnt,
-      coalesce(sum(claimed_amount), 0)::numeric as sum_claimed,
-      coalesce(sum(case when status = 'approved' then coalesce(approved_payout, suggested_payout, 0) else 0 end), 0)::numeric as sum_disbursed
-    from public.claims
-    group by 1, 2, 3, 4, 5
-  ),
-  totals as (
+declare
+  v_jwt_role text := coalesce(nullif(current_setting('request.jwt.claim.role', true), ''), '');
+  v_result jsonb;
+begin
+  if v_jwt_role = 'authenticated' and not private.is_active_user() then
+    raise exception 'permission denied for function get_dashboard_summary'
+      using errcode = '42501';
+  end if;
+
+  with totals as (
     select
       coalesce(sum(cnt), 0)::int as total_claims,
       coalesce(sum(sum_claimed), 0)::numeric as total_claimed,
@@ -191,7 +329,8 @@ as $$
       coalesce(sum(sum_claimed) filter (where category = 'property'), 0)::numeric as property_amount,
       coalesce(sum(cnt) filter (where category = 'health'), 0)::int as health_count,
       coalesce(sum(sum_claimed) filter (where category = 'health'), 0)::numeric as health_amount
-    from grouped
+    from private.claims_summary_buckets
+    where cnt > 0
   ),
   monthly as (
     select
@@ -200,7 +339,8 @@ as $$
       coalesce(sum(cnt), 0)::int as claims,
       coalesce(sum(sum_claimed), 0)::numeric as claimed_amount,
       coalesce(sum(sum_disbursed), 0)::numeric as disbursed
-    from grouped
+    from private.claims_summary_buckets
+    where cnt > 0
     group by month_bucket
     order by month_bucket desc
     limit 12
@@ -238,7 +378,11 @@ as $$
       '[]'::jsonb
     )
   )
+  into v_result
   from totals t;
+
+  return v_result;
+end;
 $$;
 
 revoke all on function public.get_dashboard_summary() from public, anon;

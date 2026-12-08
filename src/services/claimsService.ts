@@ -139,7 +139,47 @@ function sanitizePostgrestSearch(raw: string): string {
   return raw.replace(/[(),*%]/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-export async function fetchDashboardSummary(): Promise<DashboardSummary> {
+export interface FetchDashboardSummaryOptions {
+  signal?: AbortSignal;
+  retries?: number;
+  retryDelayMs?: number;
+}
+
+export function isAbortLikeError(err: unknown): boolean {
+  if (!err) return false;
+  if (err instanceof DOMException && err.name === 'AbortError') return true;
+  if (err instanceof Error) {
+    return err.name === 'AbortError' || /\bAbortError\b|aborted/i.test(err.message);
+  }
+  return false;
+}
+
+function isTransientNetworkMessage(message: string): boolean {
+  return /TypeError:\s*(Failed to fetch|Load failed|NetworkError)|network\s*error/i.test(message);
+}
+
+function waitWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(new DOMException('The operation was aborted.', 'AbortError'));
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException('The operation was aborted.', 'AbortError'));
+    };
+
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+export async function fetchDashboardSummary(
+  options: FetchDashboardSummaryOptions = {}
+): Promise<DashboardSummary> {
   if (!isSupabaseConfigured || !supabase) {
     return {
       totalClaims: 0,
@@ -161,10 +201,41 @@ export async function fetchDashboardSummary(): Promise<DashboardSummary> {
     };
   }
 
-  const { data, error } = await supabase.rpc('get_dashboard_summary');
+  const { signal, retries = 1, retryDelayMs = 400 } = options;
 
-  if (error) {
-    throw new Error(`Failed to fetch dashboard summary from Supabase: ${error.message}`);
+  let data: unknown = null;
+  let lastErrorMessage = '';
+
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    if (signal?.aborted) {
+      throw new DOMException('The operation was aborted.', 'AbortError');
+    }
+
+    const query = supabase.rpc('get_dashboard_summary');
+    const result = signal ? await query.abortSignal(signal) : await query;
+
+    if (!result.error) {
+      data = result.data;
+      lastErrorMessage = '';
+      break;
+    }
+
+    if (signal?.aborted || /\bAbortError\b|aborted/i.test(result.error.message)) {
+      throw new DOMException('The operation was aborted.', 'AbortError');
+    }
+
+    lastErrorMessage = result.error.message;
+
+    if (attempt < retries && isTransientNetworkMessage(lastErrorMessage)) {
+      await waitWithAbort(retryDelayMs * (attempt + 1), signal);
+      continue;
+    }
+
+    throw new Error(`Failed to fetch dashboard summary from Supabase: ${lastErrorMessage}`);
+  }
+
+  if (lastErrorMessage) {
+    throw new Error(`Failed to fetch dashboard summary from Supabase: ${lastErrorMessage}`);
   }
 
   const raw = data as DashboardSummary;

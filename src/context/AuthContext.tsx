@@ -1,9 +1,23 @@
-import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
+import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
 import type { Session, User } from '@supabase/supabase-js';
 import * as Sentry from '@sentry/react';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { UserProfile } from '../types/auth';
 import { fetchMyProfile } from '../services/usersService';
+
+function isSameProfile(a: UserProfile | null, b: UserProfile | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.id === b.id &&
+    a.email === b.email &&
+    a.fullName === b.fullName &&
+    a.title === b.title &&
+    a.role === b.role &&
+    a.isActive === b.isActive &&
+    a.updatedAt === b.updatedAt
+  );
+}
 
 interface AuthContextValue {
   session: Session | null;
@@ -24,46 +38,63 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [authError, setAuthError] = useState<string | null>(null);
+  const inFlightProfileRef = useRef<{ userId: string; promise: Promise<void> } | null>(null);
 
   const loadProfileForSession = useCallback(async (activeSession: Session | null) => {
-    if (!activeSession?.user) {
+    const userId = activeSession?.user?.id;
+    if (!userId) {
+      inFlightProfileRef.current = null;
       setProfile(null);
       Sentry.setUser(null);
       return;
     }
 
-    try {
-      const loadedProfile = await fetchMyProfile(activeSession.user.id);
-      if (!loadedProfile) {
-        await supabase?.auth.signOut();
-        setSession(null);
-        setProfile(null);
-        Sentry.setUser(null);
-        setAuthError('Account profile not found. Please contact a superadmin.');
-        return;
-      }
-
-      if (!loadedProfile.isActive) {
-        await supabase?.auth.signOut();
-        setSession(null);
-        setProfile(null);
-        Sentry.setUser(null);
-        setAuthError('Your account has been deactivated. Please contact a superadmin.');
-        return;
-      }
-
-      setProfile(loadedProfile);
-      setAuthError(null);
-      Sentry.setUser({
-        id: loadedProfile.id,
-        email: loadedProfile.email,
-        username: loadedProfile.fullName,
-      });
-    } catch (err) {
-      Sentry.captureException(err);
-      setProfile(null);
-      setAuthError(err instanceof Error ? err.message : 'Unable to load account profile.');
+    if (inFlightProfileRef.current?.userId === userId) {
+      return inFlightProfileRef.current.promise;
     }
+
+    let request!: Promise<void>;
+    request = (async () => {
+      try {
+        const loadedProfile = await fetchMyProfile(userId);
+        if (!loadedProfile) {
+          await supabase?.auth.signOut();
+          setSession(null);
+          setProfile(null);
+          Sentry.setUser(null);
+          setAuthError('Account profile not found. Please contact a superadmin.');
+          return;
+        }
+
+        if (!loadedProfile.isActive) {
+          await supabase?.auth.signOut();
+          setSession(null);
+          setProfile(null);
+          Sentry.setUser(null);
+          setAuthError('Your account has been deactivated. Please contact a superadmin.');
+          return;
+        }
+
+        setProfile((prev) => (isSameProfile(prev, loadedProfile) ? prev : loadedProfile));
+        setAuthError(null);
+        Sentry.setUser({
+          id: loadedProfile.id,
+          email: loadedProfile.email,
+          username: loadedProfile.fullName,
+        });
+      } catch (err) {
+        Sentry.captureException(err);
+        setProfile(null);
+        setAuthError(err instanceof Error ? err.message : 'Unable to load account profile.');
+      } finally {
+        if (inFlightProfileRef.current?.promise === request) {
+          inFlightProfileRef.current = null;
+        }
+      }
+    })();
+
+    inFlightProfileRef.current = { userId, promise: request };
+    return request;
   }, []);
 
   useEffect(() => {
@@ -97,8 +128,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const {
       data: { subscription },
-    } = client.auth.onAuthStateChange((_event, nextSession) => {
+    } = client.auth.onAuthStateChange((event, nextSession) => {
       if (!isMounted) return;
+      if (event === 'INITIAL_SESSION') return;
       setSession(nextSession);
       // Avoid calling Supabase queries synchronously inside the auth callback lock
       void Promise.resolve().then(() => loadProfileForSession(nextSession));
